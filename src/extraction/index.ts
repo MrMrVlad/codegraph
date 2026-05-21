@@ -20,7 +20,7 @@ import { QueryBuilder } from '../db/queries';
 import { extractFromSource } from './tree-sitter';
 import { detectLanguage, isLanguageSupported, initGrammars, loadGrammarsForLanguages } from './grammars';
 import { logDebug, logWarn } from '../errors';
-import { validatePathWithinRoot, normalizePath } from '../utils';
+import { validatePathWithinRootReal, normalizePath, isPathWithinRootReal } from '../utils';
 import picomatch from 'picomatch';
 import { detectFrameworks } from '../resolution/frameworks';
 import type { ResolutionContext } from '../resolution/types';
@@ -382,6 +382,10 @@ function scanDirectoryWalk(
       if (entry.isSymbolicLink()) {
         try {
           const realTarget = fs.realpathSync(fullPath);
+          if (!isPathWithinRootReal(relativePath, rootDir)) {
+            logDebug('Skipping symlink outside project root', { path: fullPath, realTarget });
+            continue;
+          }
           const stat = fs.statSync(realTarget);
           if (stat.isDirectory()) {
             const dirPattern = relativePath + '/';
@@ -473,7 +477,7 @@ export class ExtractionOrchestrator {
       getAllFiles: () => files,
       getProjectRoot: () => rootDir,
       fileExists: (relativePath: string) => {
-        const full = validatePathWithinRoot(rootDir, relativePath);
+        const full = validatePathWithinRootRealReal(rootDir, relativePath);
         if (!full) return false;
         try {
           return fs.existsSync(full);
@@ -482,7 +486,7 @@ export class ExtractionOrchestrator {
         }
       },
       readFile: (relativePath: string) => {
-        const full = validatePathWithinRoot(rootDir, relativePath);
+        const full = validatePathWithinRootRealReal(rootDir, relativePath);
         if (!full) return null;
         try {
           return fs.readFileSync(full, 'utf-8');
@@ -752,7 +756,7 @@ export class ExtractionOrchestrator {
       const fileContents = await Promise.all(
         batch.map(async (fp) => {
           try {
-            const fullPath = validatePathWithinRoot(this.rootDir, fp);
+            const fullPath = validatePathWithinRootReal(this.rootDir, fp);
             if (!fullPath) {
               logWarn('Path traversal blocked in batch reader', { filePath: fp });
               return { filePath: fp, content: null as string | null, stats: null as fs.Stats | null, error: new Error('Path traversal blocked') };
@@ -900,7 +904,7 @@ export class ExtractionOrchestrator {
 
         let content: string;
         try {
-          const fullPath = validatePathWithinRoot(this.rootDir, filePath);
+          const fullPath = validatePathWithinRootReal(this.rootDir, filePath);
           if (!fullPath) continue;
           content = await fsp.readFile(fullPath, 'utf-8');
         } catch {
@@ -945,7 +949,7 @@ export class ExtractionOrchestrator {
 
           let fullContent: string;
           try {
-            const fullPath = validatePathWithinRoot(this.rootDir, filePath);
+            const fullPath = validatePathWithinRootReal(this.rootDir, filePath);
             if (!fullPath) continue;
             fullContent = await fsp.readFile(fullPath, 'utf-8');
           } catch {
@@ -1047,7 +1051,7 @@ export class ExtractionOrchestrator {
    * Index a single file
    */
   async indexFile(relativePath: string): Promise<ExtractionResult> {
-    const fullPath = validatePathWithinRoot(this.rootDir, relativePath);
+    const fullPath = validatePathWithinRootReal(this.rootDir, relativePath);
 
     if (!fullPath) {
       return {
@@ -1095,7 +1099,7 @@ export class ExtractionOrchestrator {
     stats: fs.Stats
   ): Promise<ExtractionResult> {
     // Prevent path traversal
-    const fullPath = validatePathWithinRoot(this.rootDir, relativePath);
+    const fullPath = validatePathWithinRootReal(this.rootDir, relativePath);
     if (!fullPath) {
       logWarn('Path traversal blocked in indexFileWithContent', { relativePath });
       return {

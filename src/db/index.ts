@@ -44,7 +44,7 @@ export class DatabaseConnection {
     db.pragma('journal_mode = WAL');
     // Wait up to 2 minutes if database is locked by another process
     // (indexing operations can hold locks for extended periods)
-    db.pragma('busy_timeout = 120000');
+    db.pragma('busy_timeout = 300000');
     // Performance tuning
     db.pragma('synchronous = NORMAL');     // Safe with WAL mode
     db.pragma('cache_size = -64000');      // 64 MB page cache
@@ -82,7 +82,7 @@ export class DatabaseConnection {
     db.pragma('journal_mode = WAL');
     // Wait up to 2 minutes if database is locked by another process
     // (indexing operations can hold locks for extended periods)
-    db.pragma('busy_timeout = 120000');
+    db.pragma('busy_timeout = 300000');
     // Performance tuning
     db.pragma('synchronous = NORMAL');
     db.pragma('cache_size = -64000');

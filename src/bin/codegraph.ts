@@ -22,6 +22,7 @@ import { Command } from 'commander';
 import * as path from 'path';
 import * as fs from 'fs';
 import { getCodeGraphDir, isInitialized } from '../directory';
+import { assertSafeProjectRoot } from '../utils';
 import { createShimmerProgress } from '../ui/shimmer-progress';
 import { getGlyphs } from '../ui/glyphs';
 
@@ -138,7 +139,7 @@ program
  * (must have .codegraph/codegraph.db, not just .codegraph/lessons.db)
  */
 function resolveProjectPath(pathArg?: string): string {
-  const absolutePath = path.resolve(pathArg || process.cwd());
+  const absolutePath = assertSafeProjectRoot(pathArg || process.cwd());
 
   // If exact path is initialized (has codegraph.db), use it
   if (isInitialized(absolutePath)) {
@@ -156,7 +157,7 @@ function resolveProjectPath(pathArg?: string): string {
     current = parent;
 
     if (isInitialized(current)) {
-      return current;
+      return assertSafeProjectRoot(current);
     }
   }
 
@@ -397,7 +398,7 @@ program
   .option('-i, --index', 'Run initial indexing after initialization')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
   .action(async (pathArg: string | undefined, options: { index?: boolean; verbose?: boolean }) => {
-    const projectPath = path.resolve(pathArg || process.cwd());
+    const projectPath = assertSafeProjectRoot(pathArg || process.cwd());
     const clack = await importESM('@clack/prompts');
 
     clack.intro('Initializing CodeGraph');

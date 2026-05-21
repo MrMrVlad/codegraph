@@ -30,6 +30,7 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 // ============================================================
@@ -83,7 +84,7 @@ export function validateProjectPath(dirPath: string): string | null {
   }
 
   // Also block common sensitive home subdirectories
-  const homeDir = require('os').homedir();
+  const homeDir = os.homedir();
   const sensitiveHomeDirs = ['.ssh', '.gnupg', '.aws', '.config'];
   for (const dir of sensitiveHomeDirs) {
     const sensitivePath = path.join(homeDir, dir);
@@ -103,6 +104,19 @@ export function validateProjectPath(dirPath: string): string | null {
   }
 
   return null;
+}
+
+/**
+ * Validate a project root and return its resolved path, or throw.
+ * Use at CLI, API, and MCP entry points before any filesystem access.
+ */
+export function assertSafeProjectRoot(dirPath: string): string {
+  const resolved = path.resolve(dirPath);
+  const err = validateProjectPath(resolved);
+  if (err) {
+    throw new Error(err);
+  }
+  return resolved;
 }
 
 /**
@@ -126,8 +140,8 @@ export function isPathWithinRoot(filePath: string, rootDir: string): boolean {
  * Like isPathWithinRoot but also resolves symlinks via fs.realpathSync.
  *
  * This catches symlink escapes where the logical path appears to be within
- * root but the real path on disk points elsewhere. Falls back to logical
- * path checking if realpath resolution fails (e.g. broken symlink).
+ * root but the real path on disk points elsewhere. Denies access if realpath
+ * cannot be resolved (broken symlink, permissions).
  */
 export function isPathWithinRootReal(filePath: string, rootDir: string): boolean {
   // First do the cheap logical check
@@ -141,8 +155,22 @@ export function isPathWithinRootReal(filePath: string, rootDir: string): boolean
     const realRoot = fs.realpathSync(rootDir);
     return realPath.startsWith(realRoot + path.sep) || realPath === realRoot;
   } catch {
-    // If realpath fails (broken symlink, permissions), fall back to logical check
-    return true;
+    return false;
+  }
+}
+
+/**
+ * Resolve a relative file path under projectRoot using realpath-aware checks.
+ * Returns the canonical absolute path, or null if outside the root or unresolved.
+ */
+export function validatePathWithinRootReal(projectRoot: string, filePath: string): string | null {
+  if (!isPathWithinRootReal(filePath, projectRoot)) {
+    return null;
+  }
+  try {
+    return fs.realpathSync(path.resolve(projectRoot, filePath));
+  } catch {
+    return null;
   }
 }
 

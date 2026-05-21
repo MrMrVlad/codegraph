@@ -12,7 +12,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { FileLock } from '../src/utils';
+import {
+  FileLock,
+  assertSafeProjectRoot,
+  validateProjectPath,
+  isPathWithinRootReal,
+} from '../src/utils';
 import CodeGraph from '../src/index';
 import { ToolHandler, tools } from '../src/mcp/tools';
 import { shouldIncludeFile, scanDirectory } from '../src/extraction';
@@ -531,5 +536,139 @@ describe('Symlink Cycle Detection', () => {
     // Should not throw
     const files = scanDirectory(tempDir, config);
     expect(files).toContain('src/valid.ts');
+  });
+
+  it('should not index symlinked files that resolve outside the project root', async () => {
+    const outsideDir = createTempDir();
+    let cg: CodeGraph | null = null;
+
+    try {
+      const srcDir = path.join(tempDir, 'src');
+      fs.mkdirSync(srcDir);
+
+      fs.writeFileSync(
+        path.join(outsideDir, 'secret.ts'),
+        'export function leakedSecret() { return "nope"; }\n'
+      );
+
+      try {
+        fs.symlinkSync(
+          path.join(outsideDir, 'secret.ts'),
+          path.join(srcDir, 'secret.ts'),
+          'file'
+        );
+      } catch {
+        return;
+      }
+
+      cg = CodeGraph.initSync(tempDir, {
+        config: { include: ['**/*.ts'], exclude: [] },
+      });
+      await cg.indexAll();
+
+      expect(cg.searchNodes('leakedSecret')).toHaveLength(0);
+      expect(scanDirectory(tempDir, {
+        ...DEFAULT_CONFIG,
+        rootDir: tempDir,
+        include: ['**/*.ts'],
+        exclude: [],
+      })).not.toContain('src/secret.ts');
+    } finally {
+      if (cg) cg.close();
+      cleanupTempDir(outsideDir);
+    }
+  });
+});
+
+describe('assertSafeProjectRoot', () => {
+  it('should reject sensitive system directories', () => {
+    if (!fs.existsSync('/etc')) return;
+    expect(() => assertSafeProjectRoot('/etc')).toThrow(/sensitive system directory/);
+  });
+
+  it('should reject sensitive home subdirectories when present', () => {
+    const ssh = path.join(os.homedir(), '.ssh');
+    if (!fs.existsSync(ssh)) return;
+    expect(() => assertSafeProjectRoot(ssh)).toThrow(/sensitive directory/);
+  });
+
+  it('should reject non-directory paths', () => {
+    const f = path.join(os.tmpdir(), `codegraph-not-a-dir-${process.pid}`);
+    fs.writeFileSync(f, 'x');
+    try {
+      expect(() => assertSafeProjectRoot(f)).toThrow(/not a directory/);
+    } finally {
+      fs.unlinkSync(f);
+    }
+  });
+
+  it('should allow normal project directories', () => {
+    const dir = createTempDir();
+    try {
+      const resolved = assertSafeProjectRoot(dir);
+      expect(resolved).toBe(path.resolve(dir));
+    } finally {
+      cleanupTempDir(dir);
+    }
+  });
+});
+
+describe('isPathWithinRootReal', () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = createTempDir();
+  });
+
+  afterEach(() => {
+    cleanupTempDir(tempDir);
+  });
+
+  it('should deny broken symlinks that escape the root', () => {
+    const srcDir = path.join(tempDir, 'src');
+    fs.mkdirSync(srcDir);
+    try {
+      fs.symlinkSync('/nonexistent/outside', path.join(srcDir, 'escape.ts'), 'file');
+    } catch {
+      return;
+    }
+    expect(isPathWithinRootReal('src/escape.ts', tempDir)).toBe(false);
+  });
+});
+
+describe('MCP projectPath validation', () => {
+  let testDir: string;
+  let cg: CodeGraph;
+  let handler: ToolHandler;
+
+  beforeEach(async () => {
+    testDir = createTempDir();
+    const srcDir = path.join(testDir, 'src');
+    fs.mkdirSync(srcDir);
+    fs.writeFileSync(
+      path.join(srcDir, 'example.ts'),
+      `export function exampleFunc(): void {}\n`
+    );
+    cg = CodeGraph.initSync(testDir, {
+      config: { include: ['**/*.ts'], exclude: [] },
+    });
+    await cg.indexAll();
+    handler = new ToolHandler(cg);
+  });
+
+  afterEach(() => {
+    if (cg) cg.close();
+    handler.closeAll();
+    cleanupTempDir(testDir);
+  });
+
+  it('should reject projectPath under sensitive system directories', async () => {
+    if (!fs.existsSync('/etc')) return;
+    const result = await handler.execute('codegraph_search', {
+      query: 'example',
+      projectPath: '/etc',
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/sensitive system directory/i);
   });
 });

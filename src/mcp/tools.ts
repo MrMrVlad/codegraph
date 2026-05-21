@@ -8,13 +8,21 @@ import CodeGraph, { findNearestCodeGraphRoot } from '../index';
 import type { Node, Edge, SearchResult, Subgraph, TaskContext, NodeKind } from '../types';
 import { createHash } from 'crypto';
 import { writeFileSync, readFileSync, existsSync } from 'fs';
-import { clamp, validatePathWithinRoot } from '../utils';
+import {
+  clamp,
+  validatePathWithinRootReal,
+  assertSafeProjectRoot,
+  Mutex,
+} from '../utils';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { WASM_FALLBACK_FIX_RECIPE } from '../db';
 
 /** Maximum output length to prevent context bloat (characters) */
 const MAX_OUTPUT_LENGTH = 15000;
+
+/** Max distinct cross-project CodeGraph instances kept open in MCP */
+const MAX_PROJECT_CACHE = 8;
 
 /**
  * Rust path roots that have no file-system equivalent — `crate` is the
@@ -450,6 +458,8 @@ export const tools: ToolDefinition[] = [
 export class ToolHandler {
   // Cache of opened CodeGraph instances for cross-project queries
   private projectCache: Map<string, CodeGraph> = new Map();
+  private projectCacheOrder: string[] = [];
+  private readonly toolMutex = new Mutex();
   // The directory the server last searched for a default project. Surfaced in
   // the "not initialized" error so users can see why detection missed.
   private defaultProjectHint: string | null = null;
@@ -530,8 +540,11 @@ export class ToolHandler {
       return this.cg;
     }
 
+    assertSafeProjectRoot(projectPath);
+
     // Check cache first (using original path as key)
     if (this.projectCache.has(projectPath)) {
+      this.touchProjectCache(projectPath);
       return this.projectCache.get(projectPath)!;
     }
 
@@ -545,28 +558,65 @@ export class ToolHandler {
     // Check if we already have this resolved root cached (different path, same project)
     if (this.projectCache.has(resolvedRoot)) {
       const cg = this.projectCache.get(resolvedRoot)!;
-      // Cache under original path too for faster future lookups
-      this.projectCache.set(projectPath, cg);
+      this.rememberProjectCache(projectPath, cg);
       return cg;
     }
 
     // Open and cache under both paths
     const cg = CodeGraph.openSync(resolvedRoot);
-    this.projectCache.set(resolvedRoot, cg);
+    this.rememberProjectCache(resolvedRoot, cg);
     if (projectPath !== resolvedRoot) {
-      this.projectCache.set(projectPath, cg);
+      this.rememberProjectCache(projectPath, cg);
     }
     return cg;
+  }
+
+  private touchProjectCache(key: string): void {
+    const idx = this.projectCacheOrder.indexOf(key);
+    if (idx >= 0) {
+      this.projectCacheOrder.splice(idx, 1);
+      this.projectCacheOrder.push(key);
+    }
+  }
+
+  private rememberProjectCache(key: string, cg: CodeGraph): void {
+    if (!this.projectCache.has(key)) {
+      this.evictProjectCacheIfNeeded();
+      this.projectCache.set(key, cg);
+      this.projectCacheOrder.push(key);
+    } else {
+      this.touchProjectCache(key);
+    }
+  }
+
+  private evictProjectCacheIfNeeded(): void {
+    while (this.projectCacheOrder.length >= MAX_PROJECT_CACHE) {
+      const oldest = this.projectCacheOrder.shift();
+      if (!oldest) break;
+      const evicted = this.projectCache.get(oldest);
+      this.projectCache.delete(oldest);
+      if (evicted) {
+        const stillReferenced = [...this.projectCache.values()].some((cg) => cg === evicted);
+        if (!stillReferenced) {
+          evicted.close();
+        }
+      }
+    }
   }
 
   /**
    * Close all cached project connections
    */
   closeAll(): void {
+    const seen = new Set<CodeGraph>();
     for (const cg of this.projectCache.values()) {
-      cg.close();
+      if (!seen.has(cg)) {
+        seen.add(cg);
+        cg.close();
+      }
     }
     this.projectCache.clear();
+    this.projectCacheOrder = [];
   }
 
   /**
@@ -583,7 +633,8 @@ export class ToolHandler {
    * Execute a tool by name
    */
   async execute(toolName: string, args: Record<string, unknown>): Promise<ToolResult> {
-    try {
+    return this.toolMutex.withLock(async () => {
+      try {
       switch (toolName) {
         case 'codegraph_search':
           return await this.handleSearch(args);
@@ -609,6 +660,7 @@ export class ToolHandler {
     } catch (err) {
       return this.errorResult(`Tool execution failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    });
   }
 
   /**
@@ -978,7 +1030,7 @@ export class ToolHandler {
       if (filesIncluded >= maxFiles) break;
       if (totalChars > budget.maxOutputChars * 0.9) break;
 
-      const absPath = validatePathWithinRoot(projectRoot, filePath);
+      const absPath = validatePathWithinRootReal(projectRoot, filePath);
       if (!absPath || !existsSync(absPath)) continue;
 
       let fileContent: string;

@@ -36,8 +36,8 @@ function fileUriToPath(uri: string): string {
     }
     return path.resolve(filePath);
   } catch {
-    // Fallback for non-standard URIs
-    return uri.replace(/^file:\/\/\/?/, '');
+    // Fallback for non-standard URIs — normalize to block traversal in URIs
+    return path.resolve(uri.replace(/^file:\/\/\/?/, ''));
   }
 }
 

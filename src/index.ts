@@ -47,7 +47,7 @@ import {
 } from './resolution';
 import { GraphTraverser, GraphQueryManager } from './graph';
 import { ContextBuilder, createContextBuilder } from './context';
-import { Mutex, FileLock } from './utils';
+import { Mutex, FileLock, assertSafeProjectRoot } from './utils';
 import { FileWatcher, WatchOptions } from './sync';
 
 // Re-export types for consumers
@@ -184,7 +184,7 @@ export class CodeGraph {
    */
   static async init(projectRoot: string, options: InitOptions = {}): Promise<CodeGraph> {
     await initGrammars();
-    const resolvedRoot = path.resolve(projectRoot);
+    const resolvedRoot = assertSafeProjectRoot(projectRoot);
 
     // Check if already initialized
     if (isInitialized(resolvedRoot)) {
@@ -220,7 +220,7 @@ export class CodeGraph {
    * Initialize synchronously (without indexing)
    */
   static initSync(projectRoot: string, options: Omit<InitOptions, 'index' | 'onProgress'> = {}): CodeGraph {
-    const resolvedRoot = path.resolve(projectRoot);
+    const resolvedRoot = assertSafeProjectRoot(projectRoot);
 
     // Check if already initialized
     if (isInitialized(resolvedRoot)) {
@@ -254,7 +254,7 @@ export class CodeGraph {
    */
   static async open(projectRoot: string, options: OpenOptions = {}): Promise<CodeGraph> {
     await initGrammars();
-    const resolvedRoot = path.resolve(projectRoot);
+    const resolvedRoot = assertSafeProjectRoot(projectRoot);
 
     // Check if initialized
     if (!isInitialized(resolvedRoot)) {
@@ -289,7 +289,7 @@ export class CodeGraph {
    * Open synchronously (without sync)
    */
   static openSync(projectRoot: string): CodeGraph {
-    const resolvedRoot = path.resolve(projectRoot);
+    const resolvedRoot = assertSafeProjectRoot(projectRoot);
 
     // Check if initialized
     if (!isInitialized(resolvedRoot)) {
